@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the simulated-device helper and the Windows USBIO test client into ../out/.
+# Build the simulated-device helper, usgh-rec on simulated units, and the Windows USBIO test client
+# into ../out/. Set NO_ZIG=1 to skip the Windows client (e.g. on an ARM board without zig).
 # The simulated helper needs libusb's header only (tests/libusb_mock.c replaces the library).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,5 +18,7 @@ else
 fi
 ${CC:-cc} -O2 -g -Wall -Wextra -Wno-unused-parameter -std=gnu11 $USB_CFLAGS \
   -o out/usbio-helper-mock helper.c usbio.c tests/libusb_mock.c -lpthread -lm
-zig cc -target x86-windows-gnu -O2 -Wall -o out/usbio_client.exe tests/usbio_client.c -lsetupapi -lpowrprof
-echo "built out/usbio-helper-mock out/usbio_client.exe"
+${CC:-cc} -O2 -g -Wall -Wextra -Wno-unused-parameter -std=gnu11 $USB_CFLAGS \
+  -o out/usgh-rec-mock usgh-rec.c tests/libusb_mock.c -lpthread -lm
+[ -n "${NO_ZIG:-}" ] || zig cc -target x86-windows-gnu -O2 -Wall -o out/usbio_client.exe tests/usbio_client.c -lsetupapi -lpowrprof
+echo "built out/usbio-helper-mock out/usgh-rec-mock out/usbio_client.exe"

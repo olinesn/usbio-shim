@@ -107,6 +107,13 @@ void usbio_conn_closed(struct conn *c)
 static uint32_t control(struct device *d, uint8_t rt, uint8_t req, uint16_t val, uint16_t idx, uint8_t *data, uint16_t len, uint32_t *bytes, int short_ok)
 {
     int r = libusb_control_transfer(d->h, rt, req, val, idx, data, len, d->request_timeout_ms);
+    if (verbose && (rt & 0x60) && !(rt & 0x80)) {   /* class or vendor request to the device: log its bytes */
+        char hex[3 * 16 + 4] = "";
+        int i;
+        for (i = 0; i < len && i < 16; i++) snprintf(hex + 3 * i, 4, " %02x", data[i]);
+        if (len > 16) strcat(hex, " ...");
+        logmsg("  control %02x %02x %04x %04x len %u:%s -> %d", rt, req, val, idx, len, hex, r);
+    }
     if (r < 0) {
         if (verbose) logmsg("  control %02x %02x %04x %04x len %u failed: %s", rt, req, val, idx, len, libusb_strerror(r));
         switch (r) {
