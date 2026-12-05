@@ -14,6 +14,37 @@ usv-playpen found, configured and opened both simulated units the same way, and
 CI streams from two simulated units through the shim under Ubuntu's Wine 9.
 **Not yet tested with real units.**
 
+## usgh-rec: recording without Wine, on any CPU
+
+RECORDER USGH is 32-bit x86 Windows code, so the Wine route above runs on
+x86-64 only. `usgh-rec` is a small native recorder (`usgh-rec.c`, libusb only)
+for Linux and macOS on x86-64 and ARM64 alike. It repeats the start sequence
+RECORDER sends a 416H (read from Windows' USB trace) and writes every
+isochronous packet the unit returns to a file, untouched:
+
+1. SET_CONFIGURATION 1;
+2. SET_INTERFACE 0 / alt 1 (416H) or alt 2 (1216H), and 1 / alt 0;
+3. SET_CUR of the sample rate: class request 0x22 / 1 / wValue 0x0100 to
+   endpoint 0x82, 5 bytes: the rate in 3 bytes, `47`, then a byte that follows
+   the channel setup (RECORDER sends `90 d0 03 47 01` for a one-channel 416H at
+   250 kHz and `47 0c` for a 1216H; `-n` sets it);
+4. isochronous IN reads on 0x82, 256 packets each, 8 kept queued.
+
+```bash
+./build.sh rec
+out/usgh-rec -l                        # attached units and their endpoints
+out/usgh-rec -v -t 10 -o take1.usgr    # 10 s from unit #0
+python3 tools/usgr.py info take1.usgr  # sizes, failures, data rate, packet pattern
+```
+
+**Status (2026-12-04):** tested on simulated units only, on x86-64 (GMKtec
+EVO-X2) and ARM64 (NVIDIA Jetson AGX Orin Developer Kit). The packet format is
+not decoded yet, so it writes packets, not audio. `tools/usgr.py find FILE WAV`
+looks for a WAV's samples in a recording, to work the format out from a take
+where RECORDER recorded the same seconds (through the shim, with
+`USBIO_HELPER_DUMP`, which writes the same packet records). Only the 416H's start sequence is known from a real unit; the
+1216H's comes from the requests RECORDER sends a simulated one.
+
 ## How it works
 
 - **`powrprof.dll`** (`shim.c`) is a 32-bit Windows DLL. It goes in
@@ -108,6 +139,9 @@ The installer also stages Avisoft's driver, which goes unused under Wine.
   - `MOCK_LAYOUT=1216h` gives the 1216H's interfaces;
   - `MOCK_DEVICES=2` simulates two units;
   - `MOCK_ISO_MODE=frames` streams sine audio instead of a byte counter.
+- `out/usgh-rec-mock` is usgh-rec on the same simulated units;
+  `tests/usgh-rec.sh` records from a simulated 416H (`MOCK_LAYOUT=416h`) and
+  1216H and checks that no microframe was lost.
 - `out/usbio_client.exe` is a test client that runs under Wine and talks to
   the units the way RECORDER does. It checks for gaps in the stream, the data
   rate and cancelling:
@@ -123,8 +157,9 @@ the simulated units and summarizes what it did.
 `tools/observe_helper.py` answers the shim's requests from a table instead of
 a device and logs each one. It shows what RECORDER asks for.
 
-CI builds everything on Linux and macOS, and runs the test client under Wine
-on Linux.
+CI builds everything on Linux (x86-64 and ARM64) and macOS, runs the test
+client under Wine on Linux x86-64, and runs `tests/usgh-rec.sh` everywhere.
+`NO_ZIG=1 tests/build-tests.sh` skips the Windows client where zig is missing.
 
 ## License
 

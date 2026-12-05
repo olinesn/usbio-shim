@@ -7,6 +7,11 @@
  *   1216h our guess at the UltraSoundGate 1216H, from what RECORDER USGH asks for: interface 0
  *         alts 0-2 (alt 2 = iso IN 0x82, 3 x 1024 bytes per microframe), interface 1 alt 0 with
  *         bulk OUT 0x01 / IN 0x81 (64). Unknown parts are guesses; RECORDER's requests will tell.
+ *   416h  the UltraSoundGate 416H as its descriptors read on Windows (product id 0712): interface 0
+ *         alts 0-3 (iso IN 0x82 at 512, 1024 and 2 x 768 bytes per microframe), interface 1 alt 0
+ *         with interrupt IN 0x81 (5 bytes) and interrupt OUT 0x01 (2 bytes), bInterval 1.
+ *  - Class requests (bmRequestType 0x21/0x22, e.g. SET_CUR of the sample rate) are logged with
+ *    their data bytes.
  *  - Isochronous IN streams in real time: one packet per 125 us microframe, MOCK_ISO_BYTES
  *    (env, default 750 = 12 channels x 2 bytes x 250 kHz / 8000) per packet, filled with a
  *    little-endian uint16 counter that continues across packets and transfers. Microframes with
@@ -69,7 +74,7 @@ static void setup(void)
     for (i = 0; i < ndevs; i++) devs[i].index = i;
 }
 
-static const uint8_t dev_desc[18] = {18, 1, 0x00, 0x02, 0xff, 0xff, 0xff, 64, 0x47, 0x05, 0x12, 0x10, 0x00, 0x01, 1, 2, 3, 1};
+static uint8_t dev_desc[18] = {18, 1, 0x00, 0x02, 0xff, 0xff, 0xff, 64, 0x47, 0x05, 0x12, 0x10, 0x00, 0x01, 1, 2, 3, 1};
 
 struct ep_spec { uint8_t addr, attr; uint16_t maxpkt; uint8_t interval; };
 struct alt_spec { uint8_t iface, alt, nep; struct ep_spec ep[4]; };
@@ -82,6 +87,13 @@ static const struct alt_spec layout_1216h[] = {
     {0, 1, 1, {{0x82, 1, 0x0400, 1}}},
     {0, 2, 1, {{0x82, 1, 0x1400, 1}}},
     {1, 0, 2, {{0x01, 2, 0x0040, 0}, {0x81, 2, 0x0040, 0}}},
+};
+static const struct alt_spec layout_416h[] = {
+    {0, 0, 0, {{0}}},
+    {0, 1, 1, {{0x82, 1, 0x0200, 1}}},
+    {0, 2, 1, {{0x82, 1, 0x0400, 1}}},
+    {0, 3, 1, {{0x82, 1, 0x0B00, 1}}},
+    {1, 0, 2, {{0x81, 3, 0x0005, 1}, {0x01, 3, 0x0002, 1}}},
 };
 static const struct alt_spec *layout = layout_test;
 static int nalts = 2, nifaces = 1;
@@ -98,6 +110,11 @@ static void build_cfg(void)
     const char *l = getenv("MOCK_LAYOUT");
     int i, e, k = 9;
     if (l && !strcmp(l, "1216h")) { layout = layout_1216h; nalts = 4; nifaces = 2; }
+    if (l && !strcmp(l, "416h")) {
+        layout = layout_416h; nalts = 5; nifaces = 2;
+        if (!getenv("MOCK_ISO_BYTES")) iso_bytes = 512;   /* alt 1's packet size */
+        dev_desc[6] = 0; dev_desc[10] = 0x12; dev_desc[11] = 0x07; dev_desc[12] = 0x01;   /* as the real 416H: 0547:0712, bcdDevice 1.01 */
+    }
     memset(&cfg, 0, sizeof(cfg));
     for (i = 0; i < nalts; i++) {
         const struct alt_spec *a = &layout[i];
@@ -132,6 +149,21 @@ static void build_cfg(void)
 /* which interface/alt an endpoint belongs to in the current settings */
 static int ep_active(libusb_device_handle *h, uint8_t ep);
 
+void LIBUSB_CALL libusb_exit(libusb_context *ctx) {}
+const char * LIBUSB_CALL libusb_error_name(int code) { return libusb_strerror(code); }
+uint8_t LIBUSB_CALL libusb_get_device_address(libusb_device *d) { return (uint8_t)(d->index + 2); }
+int LIBUSB_CALL libusb_kernel_driver_active(libusb_device_handle *h, int i) { return 0; }
+int LIBUSB_CALL libusb_get_max_iso_packet_size(libusb_device *d, unsigned char ep)
+{
+    int i, e;
+    for (i = 0; i < nalts; i++)
+        for (e = 0; e < layout[i].nep; e++)
+            if (layout[i].ep[e].addr == ep && layout[i].alt) {
+                uint16_t m = layout[i].ep[e].maxpkt;
+                return (m & 0x7ff) * (1 + ((m >> 11) & 3));   /* the first alternate setting that has it */
+            }
+    return LIBUSB_ERROR_NOT_FOUND;
+}
 int LIBUSB_CALL libusb_init(libusb_context **ctx) { static libusb_context c; setup(); build_cfg(); if (ctx) *ctx = &c; return 0; }
 const char * LIBUSB_CALL libusb_strerror(int code) { static char b[32]; snprintf(b, sizeof(b), "mock error %d", code); return b; }
 const struct libusb_version * LIBUSB_CALL libusb_get_version(void) { static struct libusb_version v = {1, 0, 0, 0, "", "mock"}; return &v; }
@@ -209,6 +241,14 @@ int LIBUSB_CALL libusb_control_transfer(libusb_device_handle *h, uint8_t rt, uin
         return LIBUSB_ERROR_PIPE;
     }
     if (rt == 0x80 && req == LIBUSB_REQUEST_GET_STATUS) { if (len >= 2) { data[0] = 0; data[1] = 0; } return len < 2 ? len : 2; }
+    if ((rt & 0x60) == 0x20) {   /* class */
+        char hex[3 * 16 + 1] = "";
+        int i;
+        for (i = 0; i < len && i < 16 && !(rt & 0x80); i++) snprintf(hex + 3 * i, 4, " %02x", data[i]);
+        mlog("class %s rt %02x req %02x val %04x idx %04x len %u:%s", (rt & 0x80) ? "IN " : "OUT", rt, req, val, idx, len, (rt & 0x80) ? " (answered 0)" : hex);
+        if (rt & 0x80) memset(data, 0, len);
+        return len;
+    }
     if ((rt & 0x60) == 0x40) {   /* vendor */
         if (rt & 0x80) {
             int i;

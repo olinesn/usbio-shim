@@ -57,6 +57,23 @@ jobs:
       - name: Helper log
         if: always()
         run: cat "$RUNNER_TEMP/helper.log" || true
+      - name: usgh-rec records simulated units natively
+        run: tests/usgh-rec.sh 3
+
+  linux-arm:
+    name: Linux ARM64 (usgh-rec)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install libusb
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libusb-1.0-0-dev
+      - name: Build usgh-rec
+        run: ./build.sh rec
+      - name: Build it on simulated units
+        run: NO_ZIG=1 tests/build-tests.sh
+      - name: usgh-rec records simulated units natively
+        run: tests/usgh-rec.sh 3
 
   macos:
     name: macOS (build)
@@ -73,3 +90,5 @@ jobs:
         run: ./build.sh
       - name: Build the simulated units and the test client
         run: tests/build-tests.sh
+      - name: usgh-rec records simulated units natively
+        run: tests/usgh-rec.sh 3
